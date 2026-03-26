@@ -19,31 +19,30 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; b
 .influence-item .from { font-size: 12px; color: #888; }
 .influence-item .reason { font-size: 13px; margin-top: 4px; line-height: 1.4; }
 #controls { position: fixed; top: 16px; left: 16px; z-index: 10; display: flex; gap: 8px; align-items: center; }
-#search, .path-input { background: #1a1a2a; border: 1px solid #2a2a3a; color: #e0e0e0; padding: 8px 14px; border-radius: 8px; font-size: 14px; width: 160px; outline: none; }
-#search:focus, .path-input:focus { border-color: #4a4a6a; }
-.path-input { border-color: #3a3a5a; }
+#search { background: #1a1a2a; border: 1px solid #2a2a3a; color: #e0e0e0; padding: 8px 14px; border-radius: 8px; font-size: 14px; width: 300px; outline: none; }
+#search:focus { border-color: #4a4a6a; }
+#search-results { position: absolute; top: 100%; left: 0; right: 0; background: #1a1a2a; border: 1px solid #2a2a3a; border-top: none; border-radius: 0 0 8px 8px; max-height: 240px; overflow-y: auto; display: none; z-index: 20; }
+#search-results .sr-item { padding: 8px 14px; cursor: pointer; font-size: 13px; }
+#search-results .sr-item:hover, #search-results .sr-item.active { background: #252540; }
+#search-results .sr-item .sr-meta { color: #666; font-size: 11px; }
 .btn { background: #1a1a2a; border: 1px solid #2a2a3a; color: #e0e0e0; padding: 8px 14px; border-radius: 8px; font-size: 13px; cursor: pointer; white-space: nowrap; transition: background 0.15s, border-color 0.15s; }
 .btn:hover { background: #252540; border-color: #4a4a6a; }
 .btn.active { background: #2a2a5a; border-color: #6080e0; }
 #stats-bar { position: fixed; bottom: 0; left: 0; right: 320px; background: #12121a; border-top: 1px solid #2a2a3a; padding: 8px 20px; font-size: 12px; color: #666; display: flex; gap: 24px; }
 #stats-bar span { display: inline-flex; align-items: center; gap: 4px; }
 #stats-bar .val { color: #aaa; font-weight: 600; }
-#path-info { position: fixed; top: 56px; left: 16px; z-index: 10; background: #1a1a2a; border: 1px solid #2a2a3a; border-radius: 8px; padding: 10px 14px; font-size: 13px; display: none; max-width: 400px; }
 svg text { pointer-events: none; }
 </style>
 </head>
 <body>
 <div id="controls">
-  <input type="text" id="path-from" placeholder="From..." style="width:160px;" class="path-input">
-  <span style="color:#666;font-size:14px">→</span>
-  <input type="text" id="path-to" placeholder="To..." style="width:160px;" class="path-input">
-  <button class="btn" id="path-go-btn">Find path</button>
-  <span style="color:#2a2a3a;margin:0 4px">|</span>
-  <input type="text" id="search" placeholder="Search...">
+  <div style="position:relative">
+    <input type="text" id="search" placeholder="Search people... (Enter to pin)" autocomplete="off">
+    <div id="search-results"></div>
+  </div>
+  <button class="btn" id="unpin-btn" style="display:none">Unpin</button>
   <button class="btn" id="surprise-btn">Surprise me</button>
-  <button class="btn" id="path-btn">Click path</button>
 </div>
-<div id="path-info"></div>
 <div id="graph"></div>
 <div id="sidebar">
   <h2>Influence Graph</h2>
@@ -71,44 +70,7 @@ const g = svg.append('g');
 const zoom = d3.zoom().on('zoom', e => g.attr('transform', e.transform));
 svg.call(zoom);
 
-fetch('influence_graph.json').then(r => r.json()).then(rawData => {
-  // ?root= param: filter to subgraph reachable from root
-  const params = new URLSearchParams(window.location.search);
-  const rootParam = params.get('root');
-  let data = rawData;
-  if (rootParam) {
-    const rootNode = rawData.nodes.find(n => n.id.toLowerCase() === rootParam.toLowerCase());
-    if (rootNode) {
-      // BFS from root to find reachable nodes (undirected)
-      const adj = {};
-      rawData.edges.forEach(e => {
-        (adj[e.from] = adj[e.from] || []).push(e.to);
-        (adj[e.to] = adj[e.to] || []).push(e.from);
-      });
-      const reachable = new Set([rootNode.id]);
-      const queue = [rootNode.id];
-      const maxDepth = 4;
-      const depthMap = {[rootNode.id]: 0};
-      while (queue.length) {
-        const cur = queue.shift();
-        if (depthMap[cur] >= maxDepth) continue;
-        for (const nb of (adj[cur] || [])) {
-          if (!reachable.has(nb)) {
-            reachable.add(nb);
-            depthMap[nb] = depthMap[cur] + 1;
-            queue.push(nb);
-          }
-        }
-      }
-      data = {
-        root: rootNode.id,
-        nodes: rawData.nodes.filter(n => reachable.has(n.id)).map(n => ({...n, depth: depthMap[n.id] ?? n.depth})),
-        edges: rawData.edges.filter(e => reachable.has(e.from) && reachable.has(e.to)),
-      };
-      document.title = `Influence Graph — ${rootNode.id}`;
-    }
-  }
-
+fetch('influence_graph.json').then(r => r.json()).then(data => {
   const links = data.edges.map(e => ({ source: e.from, target: e.to, reason: e.reason }));
   const nodes = data.nodes.map(n => ({
     id: n.id, depth: n.depth, expanded: n.expanded, image: n.image || null,
@@ -149,11 +111,10 @@ fetch('influence_graph.json').then(r => r.json()).then(rawData => {
     .force('center', d3.forceCenter(width / 2, height / 2))
     .force('collision', d3.forceCollide().radius(d => nodeRadius(d) + 4));
 
+  let pinnedNode = null;
+
   const link = g.append('g').selectAll('line').data(links).join('line')
     .attr('stroke', '#2a2a3a').attr('stroke-width', 1).attr('marker-end', 'url(#arrow)');
-
-  // Path highlight layer
-  const pathLayer = g.append('g');
 
   const node = g.append('g').selectAll('g').data(nodes).join('g')
     .call(d3.drag().on('start', dragStart).on('drag', dragged).on('end', dragEnd));
@@ -223,178 +184,149 @@ fetch('influence_graph.json').then(r => r.json()).then(rawData => {
     if (d.image) {
       d3.select(e.currentTarget).attr('transform', `translate(${d.x},${d.y})`);
     }
-    if (!pathActive) {
+    if (!pinnedNode) {
       link.attr('stroke', '#2a2a3a').attr('stroke-width', 1);
       node.select('circle').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
       node.selectAll('image').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
     }
-  }).on('click', (e, d) => {
-    if (pathMode) { handlePathClick(d); return; }
-    showDetail(d, data);
   });
 
   sim.on('tick', () => {
     link.attr('x1', d => d.source.x).attr('y1', d => d.source.y)
         .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
     node.attr('transform', d => `translate(${d.x},${d.y})`);
-    pathLayer.selectAll('line').each(function() {
-      const el = d3.select(this);
-      const s = nodes.find(n => n.id === el.attr('data-source'));
-      const t = nodes.find(n => n.id === el.attr('data-target'));
-      if (s && t) { el.attr('x1', s.x).attr('y1', s.y).attr('x2', t.x).attr('y2', t.y); }
-    });
   });
 
-  // Search
-  d3.select('#search').on('input', function() {
-    const q = this.value.toLowerCase();
-    node.select('circle').attr('opacity', d => !q || d.id.toLowerCase().includes(q) ? 1 : 0.15);
-    node.selectAll('image').attr('opacity', d => !q || d.id.toLowerCase().includes(q) ? 1 : 0.15);
-    labels.attr('opacity', d => !q || d.id.toLowerCase().includes(q) ? 1 : 0.15);
-    link.attr('opacity', !q ? 1 : 0.1);
+  // --- Search with dropdown + Pin ---
+  const allNames = nodes.map(n => n.id).sort();
+  const searchInput = document.getElementById('search');
+  const searchResults = document.getElementById('search-results');
+  let srIndex = -1;
+
+  // Build adjacency for neighborhood lookups
+  const adj = {};
+  data.edges.forEach(e => {
+    (adj[e.from] = adj[e.from] || []).push(e.to);
+    (adj[e.to] = adj[e.to] || []).push(e.from);
   });
+
+  function getNeighborhood(nodeId, hops) {
+    const result = new Set([nodeId]);
+    let frontier = [nodeId];
+    for (let i = 0; i < hops; i++) {
+      const next = [];
+      for (const n of frontier) {
+        for (const nb of (adj[n] || [])) {
+          if (!result.has(nb)) { result.add(nb); next.push(nb); }
+        }
+      }
+      frontier = next;
+    }
+    return result;
+  }
+
+  function showDropdown(q) {
+    if (!q || q.length < 1) { searchResults.style.display = 'none'; return; }
+    const matches = allNames.filter(n => n.toLowerCase().includes(q)).slice(0, 8);
+    if (!matches.length) { searchResults.style.display = 'none'; return; }
+    searchResults.innerHTML = matches.map((name, i) => {
+      const nd = nodes.find(n => n.id === name);
+      const conns = nd ? nd.connections : 0;
+      return `<div class="sr-item${i === srIndex ? ' active' : ''}" data-name="${name}">${name} <span class="sr-meta">${conns} connections</span></div>`;
+    }).join('');
+    searchResults.style.display = 'block';
+    searchResults.querySelectorAll('.sr-item').forEach(el => {
+      el.addEventListener('click', () => pinNode(el.dataset.name));
+      el.addEventListener('mousedown', e => e.preventDefault()); // prevent blur
+    });
+  }
+
+  searchInput.addEventListener('input', function() {
+    srIndex = -1;
+    showDropdown(this.value.toLowerCase().trim());
+  });
+
+  searchInput.addEventListener('keydown', function(e) {
+    const items = searchResults.querySelectorAll('.sr-item');
+    if (e.key === 'ArrowDown') { e.preventDefault(); srIndex = Math.min(srIndex + 1, items.length - 1); updateSrActive(items); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); srIndex = Math.max(srIndex - 1, 0); updateSrActive(items); }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (srIndex >= 0 && items[srIndex]) { pinNode(items[srIndex].dataset.name); }
+      else {
+        const q = this.value.toLowerCase().trim();
+        const match = allNames.find(n => n.toLowerCase().includes(q));
+        if (match) pinNode(match);
+      }
+    }
+    else if (e.key === 'Escape') { unpinNode(); searchResults.style.display = 'none'; this.value = ''; }
+  });
+
+  searchInput.addEventListener('blur', () => { setTimeout(() => searchResults.style.display = 'none', 150); });
+
+  function updateSrActive(items) {
+    items.forEach((el, i) => el.classList.toggle('active', i === srIndex));
+  }
+
+  function pinNode(name) {
+    const d = nodes.find(n => n.id === name);
+    if (!d) return;
+    pinnedNode = d;
+    searchInput.value = name;
+    searchResults.style.display = 'none';
+    document.getElementById('unpin-btn').style.display = '';
+
+    // Get 2-hop neighborhood
+    const hood = getNeighborhood(name, 2);
+
+    // Dim everything outside neighborhood
+    node.select('circle').attr('opacity', n => hood.has(n.id) ? 1 : 0.08);
+    node.selectAll('image').attr('opacity', n => hood.has(n.id) ? 1 : 0.08);
+    labels.style('display', n => hood.has(n.id) ? null : 'none');
+    link.attr('opacity', l => (hood.has(l.source.id) && hood.has(l.target.id)) ? 0.6 : 0.02)
+        .attr('stroke', l => (l.source.id === name || l.target.id === name) ? depthColors[d.depth] || '#888' : '#2a2a3a')
+        .attr('stroke-width', l => (l.source.id === name || l.target.id === name) ? 2 : 1);
+
+    // Pin node in place and zoom to it
+    d.fx = d.x;
+    d.fy = d.y;
+    zoomTo(d);
+    showDetail(d, data);
+    document.title = `Influence Graph — ${name}`;
+  }
+
+  function unpinNode() {
+    if (pinnedNode) { pinnedNode.fx = null; pinnedNode.fy = null; }
+    pinnedNode = null;
+    document.getElementById('unpin-btn').style.display = 'none';
+    node.select('circle').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+    node.selectAll('image').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+    labels.style('display', largeGraph ? 'none' : null);
+    link.attr('opacity', 1).attr('stroke', '#2a2a3a').attr('stroke-width', 1);
+    document.title = 'Influence Graph';
+  }
+
+  d3.select('#unpin-btn').on('click', () => { unpinNode(); searchInput.value = ''; });
+
+  // Also pin on node click
+  node.on('click', (e, d) => { pinNode(d.id); });
+
+  // ?pin= URL param support
+  const params = new URLSearchParams(window.location.search);
+  const pinParam = params.get('pin');
+  if (pinParam) {
+    const match = allNames.find(n => n.toLowerCase() === pinParam.toLowerCase());
+    if (match) setTimeout(() => pinNode(match), 1500); // wait for layout to settle
+  }
 
   // Surprise me
   d3.select('#surprise-btn').on('click', () => {
-    clearPath();
+    unpinNode();
     const deep = nodes.filter(n => n.depth >= 2);
     if (!deep.length) return;
     const pick = deep[Math.floor(Math.random() * deep.length)];
-    const path = findPath(data.root, pick.id);
-    if (path) highlightPath(path);
-    zoomTo(pick);
-    showDetail(pick, data);
+    pinNode(pick.id);
   });
-
-  // Path finder — search bar mode
-  const allNames = nodes.map(n => n.id).sort();
-  function setupAutocomplete(inputId) {
-    const input = document.getElementById(inputId);
-    input.addEventListener('input', function() {
-      const q = this.value.toLowerCase();
-      const match = q ? allNames.find(n => n.toLowerCase().startsWith(q)) : null;
-      if (match && q.length >= 2) {
-        this.setAttribute('data-match', match);
-      }
-    });
-    input.addEventListener('keydown', function(e) {
-      if (e.key === 'Tab') {
-        const match = this.getAttribute('data-match');
-        if (match) { e.preventDefault(); this.value = match; }
-      }
-    });
-  }
-  setupAutocomplete('path-from');
-  setupAutocomplete('path-to');
-
-  d3.select('#path-go-btn').on('click', () => {
-    const fromInput = document.getElementById('path-from').value.trim();
-    const toInput = document.getElementById('path-to').value.trim();
-    if (!fromInput || !toInput) return;
-    const from = allNames.find(n => n.toLowerCase() === fromInput.toLowerCase());
-    const to = allNames.find(n => n.toLowerCase() === toInput.toLowerCase());
-    if (!from || !to) { pathInfo.style.display = 'block'; pathInfo.textContent = `Node not found: ${!from ? fromInput : toInput}`; return; }
-    const path = findPath(from, to);
-    if (path) {
-      highlightPath(path);
-      pathInfo.style.display = 'block';
-      pathInfo.innerHTML = `<strong>How is ${from} connected to ${to}?</strong><br>${path.join(' → ')} <span style="color:#666">(${path.length - 1} steps)</span>`;
-    } else {
-      pathInfo.style.display = 'block';
-      pathInfo.textContent = `No path between ${from} and ${to}`;
-    }
-  });
-
-  // Enter key triggers path search
-  ['path-from', 'path-to'].forEach(id => {
-    document.getElementById(id).addEventListener('keydown', e => {
-      if (e.key === 'Enter') document.getElementById('path-go-btn').click();
-    });
-  });
-
-  // Path finder — click mode
-  let pathMode = false, pathActive = false, pathStart = null;
-  const pathInfo = document.getElementById('path-info');
-  d3.select('#path-btn').on('click', () => {
-    pathMode = !pathMode;
-    d3.select('#path-btn').classed('active', pathMode);
-    pathStart = null;
-    clearPath();
-    pathInfo.style.display = pathMode ? 'block' : 'none';
-    pathInfo.textContent = pathMode ? 'Click the first node...' : '';
-  });
-
-  function handlePathClick(d) {
-    if (!pathStart) {
-      pathStart = d.id;
-      pathInfo.textContent = `From: ${d.id} — now click the second node`;
-    } else {
-      const path = findPath(pathStart, d.id) || findPath(d.id, pathStart);
-      if (path) {
-        highlightPath(path);
-        pathInfo.innerHTML = `Path: ${path.join(' → ')} <span style="color:#666">(${path.length - 1} steps)</span>`;
-      } else {
-        pathInfo.textContent = `No path between ${pathStart} and ${d.id}`;
-      }
-      pathStart = null;
-    }
-  }
-
-  // BFS shortest path (undirected)
-  function findPath(from, to) {
-    const adj = {};
-    data.edges.forEach(e => {
-      (adj[e.from] = adj[e.from] || []).push(e.to);
-      (adj[e.to] = adj[e.to] || []).push(e.from);
-    });
-    const queue = [[from]], visited = new Set([from]);
-    while (queue.length) {
-      const path = queue.shift();
-      const last = path[path.length - 1];
-      if (last === to) return path;
-      for (const next of (adj[last] || [])) {
-        if (!visited.has(next)) { visited.add(next); queue.push([...path, next]); }
-      }
-    }
-    return null;
-  }
-
-  function highlightPath(path) {
-    pathActive = true;
-    pathLayer.selectAll('*').remove();
-    node.select('circle').attr('opacity', 0.15);
-    node.selectAll('image').attr('opacity', 0.15);
-    labels.attr('opacity', 0.15);
-    link.attr('opacity', 0.05);
-    const pathSet = new Set(path);
-    node.select('circle').attr('opacity', d => pathSet.has(d.id) ? 1 : 0.15);
-    node.selectAll('image').attr('opacity', d => pathSet.has(d.id) ? 1 : 0.15);
-    labels.attr('opacity', d => pathSet.has(d.id) ? 1 : 0.15);
-    // Show labels for path nodes even in large graph
-    if (largeGraph) {
-      node.select('text').style('display', d => pathSet.has(d.id) ? null : 'none');
-    }
-    for (let i = 0; i < path.length - 1; i++) {
-      const s = nodes.find(n => n.id === path[i]);
-      const t = nodes.find(n => n.id === path[i + 1]);
-      if (s && t) {
-        pathLayer.append('line')
-          .attr('x1', s.x).attr('y1', s.y).attr('x2', t.x).attr('y2', t.y)
-          .attr('stroke', '#f0c040').attr('stroke-width', 3).attr('stroke-linecap', 'round')
-          .attr('data-source', path[i]).attr('data-target', path[i + 1]);
-      }
-    }
-  }
-
-  function clearPath() {
-    pathActive = false;
-    pathLayer.selectAll('*').remove();
-    node.select('circle').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
-    node.selectAll('image').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
-    labels.attr('opacity', 1);
-    if (largeGraph) labels.style('display', 'none');
-    link.attr('opacity', 1).attr('stroke', '#2a2a3a').attr('stroke-width', 1);
-  }
 
   function zoomTo(d) {
     const scale = 2;
