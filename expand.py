@@ -12,7 +12,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 
 GRAPH_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "influence_graph.json")
-API_KEY = os.environ.get("OPENROUTER_API_KEY", "REDACTED")
+API_KEY = os.environ.get("OPENROUTER_API_KEY")
+if not API_KEY:
+    print("Error: OPENROUTER_API_KEY environment variable required")
+    sys.exit(1)
 MODEL = "google/gemini-3.1-flash-lite-preview"
 FALLBACK_MODEL = "moonshotai/kimi-k2.5"
 MAX_NODES = 1200  # Hard cap — 1010 is enough, buffer for organic growth only
