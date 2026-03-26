@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Influence Graph</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0a0a0f; color: #e0e0e0; display: flex; height: 100vh; overflow: hidden; }
+#graph { flex: 1; }
+#sidebar { width: 320px; background: #12121a; border-left: 1px solid #2a2a3a; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+#sidebar h2 { font-size: 14px; color: #888; text-transform: uppercase; letter-spacing: 1px; }
+#sidebar .name { font-size: 24px; font-weight: 600; }
+#sidebar .depth { font-size: 12px; color: #666; margin-top: 4px; }
+#sidebar .portrait { width: 80px; height: 80px; border-radius: 50%; object-fit: cover; border: 2px solid #2a2a3a; margin-bottom: 8px; }
+.influence-item { padding: 10px; background: #1a1a2a; border-radius: 8px; margin-top: 6px; cursor: pointer; transition: background 0.15s; }
+.influence-item:hover { background: #252540; }
+.influence-item .from { font-size: 12px; color: #888; }
+.influence-item .reason { font-size: 13px; margin-top: 4px; line-height: 1.4; }
+#controls { position: fixed; top: 16px; left: 16px; z-index: 10; display: flex; gap: 8px; align-items: center; }
+#search, .path-input { background: #1a1a2a; border: 1px solid #2a2a3a; color: #e0e0e0; padding: 8px 14px; border-radius: 8px; font-size: 14px; width: 160px; outline: none; }
+#search:focus, .path-input:focus { border-color: #4a4a6a; }
+.path-input { border-color: #3a3a5a; }
+.btn { background: #1a1a2a; border: 1px solid #2a2a3a; color: #e0e0e0; padding: 8px 14px; border-radius: 8px; font-size: 13px; cursor: pointer; white-space: nowrap; transition: background 0.15s, border-color 0.15s; }
+.btn:hover { background: #252540; border-color: #4a4a6a; }
+.btn.active { background: #2a2a5a; border-color: #6080e0; }
+#stats-bar { position: fixed; bottom: 0; left: 0; right: 320px; background: #12121a; border-top: 1px solid #2a2a3a; padding: 8px 20px; font-size: 12px; color: #666; display: flex; gap: 24px; }
+#stats-bar span { display: inline-flex; align-items: center; gap: 4px; }
+#stats-bar .val { color: #aaa; font-weight: 600; }
+#path-info { position: fixed; top: 56px; left: 16px; z-index: 10; background: #1a1a2a; border: 1px solid #2a2a3a; border-radius: 8px; padding: 10px 14px; font-size: 13px; display: none; max-width: 400px; }
+svg text { pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <input type="text" id="path-from" placeholder="From..." style="width:160px;" class="path-input">
+  <span style="color:#666;font-size:14px">→</span>
+  <input type="text" id="path-to" placeholder="To..." style="width:160px;" class="path-input">
+  <button class="btn" id="path-go-btn">Find path</button>
+  <span style="color:#2a2a3a;margin:0 4px">|</span>
+  <input type="text" id="search" placeholder="Search...">
+  <button class="btn" id="surprise-btn">Surprise me</button>
+  <button class="btn" id="path-btn">Click path</button>
+</div>
+<div id="path-info"></div>
+<div id="graph"></div>
+<div id="sidebar">
+  <h2>Influence Graph</h2>
+  <p style="color:#666;font-size:13px">Click a node to see details.<br>Drag to rearrange. Scroll to zoom.</p>
+  <div id="detail"></div>
+</div>
+<div id="stats-bar"></div>
+<script>
+const depthColors = ['#f0c040', '#e06040', '#6080e0', '#40c080'];
+const width = window.innerWidth - 320;
+const height = window.innerHeight;
+
+const svg = d3.select('#graph').append('svg')
+  .attr('width', width).attr('height', height);
+
+const defs = svg.append('defs');
+
+// Arrow marker for directed edges
+defs.append('marker')
+  .attr('id', 'arrow').attr('viewBox', '0 0 10 6').attr('refX', 10).attr('refY', 3)
+  .attr('markerWidth', 8).attr('markerHeight', 6).attr('orient', 'auto')
+  .append('path').attr('d', 'M0,0 L10,3 L0,6').attr('fill', '#2a2a3a');
+
+const g = svg.append('g');
+const zoom = d3.zoom().on('zoom', e => g.attr('transform', e.transform));
+svg.call(zoom);
+
+fetch('influence_graph.json').then(r => r.json()).then(rawData => {
+  // ?root= param: filter to subgraph reachable from root
+  const params = new URLSearchParams(window.location.search);
+  const rootParam = params.get('root');
+  let data = rawData;
+  if (rootParam) {
+    const rootNode = rawData.nodes.find(n => n.id.toLowerCase() === rootParam.toLowerCase());
+    if (rootNode) {
+      // BFS from root to find reachable nodes (undirected)
+      const adj = {};
+      rawData.edges.forEach(e => {
+        (adj[e.from] = adj[e.from] || []).push(e.to);
+        (adj[e.to] = adj[e.to] || []).push(e.from);
+      });
+      const reachable = new Set([rootNode.id]);
+      const queue = [rootNode.id];
+      const maxDepth = 4;
+      const depthMap = {[rootNode.id]: 0};
+      while (queue.length) {
+        const cur = queue.shift();
+        if (depthMap[cur] >= maxDepth) continue;
+        for (const nb of (adj[cur] || [])) {
+          if (!reachable.has(nb)) {
+            reachable.add(nb);
+            depthMap[nb] = depthMap[cur] + 1;
+            queue.push(nb);
+          }
+        }
+      }
+      data = {
+        root: rootNode.id,
+        nodes: rawData.nodes.filter(n => reachable.has(n.id)).map(n => ({...n, depth: depthMap[n.id] ?? n.depth})),
+        edges: rawData.edges.filter(e => reachable.has(e.from) && reachable.has(e.to)),
+      };
+      document.title = `Influence Graph — ${rootNode.id}`;
+    }
+  }
+
+  const links = data.edges.map(e => ({ source: e.from, target: e.to, reason: e.reason }));
+  const nodes = data.nodes.map(n => ({
+    id: n.id, depth: n.depth, expanded: n.expanded, image: n.image || null,
+    connections: data.edges.filter(e => e.from === n.id || e.to === n.id).length
+  }));
+
+  const largeGraph = nodes.length > 300;
+
+  // Stats bar — BFS longest chain (cycle-safe)
+  function longestChain() {
+    const adj = {};
+    data.edges.forEach(e => { (adj[e.from] = adj[e.from] || []).push(e.to); });
+    const queue = [[data.root, 0]];
+    const visited = new Set([data.root]);
+    let maxLen = 0;
+    while (queue.length) {
+      const [node, depth] = queue.shift();
+      maxLen = Math.max(maxLen, depth);
+      for (const c of (adj[node] || [])) {
+        if (!visited.has(c)) { visited.add(c); queue.push([c, depth + 1]); }
+      }
+    }
+    return maxLen;
+  }
+  const mostConnected = nodes.reduce((a, b) => a.connections > b.connections ? a : b);
+  const chain = longestChain();
+  const maxDepth = Math.max(...nodes.map(n => n.depth));
+  document.getElementById('stats-bar').innerHTML =
+    `<span>Nodes <span class="val">${nodes.length}</span></span>` +
+    `<span>Edges <span class="val">${links.length}</span></span>` +
+    `<span>Deepest chain <span class="val">${chain}</span></span>` +
+    `<span>Most connected <span class="val">${mostConnected.id} (${mostConnected.connections})</span></span>` +
+    `<span>Max depth <span class="val">${maxDepth}</span></span>`;
+
+  const sim = d3.forceSimulation(nodes)
+    .force('link', d3.forceLink(links).id(d => d.id).distance(80))
+    .force('charge', d3.forceManyBody().strength(largeGraph ? -80 : -200))
+    .force('center', d3.forceCenter(width / 2, height / 2))
+    .force('collision', d3.forceCollide().radius(d => nodeRadius(d) + 4));
+
+  const link = g.append('g').selectAll('line').data(links).join('line')
+    .attr('stroke', '#2a2a3a').attr('stroke-width', 1).attr('marker-end', 'url(#arrow)');
+
+  // Path highlight layer
+  const pathLayer = g.append('g');
+
+  const node = g.append('g').selectAll('g').data(nodes).join('g')
+    .call(d3.drag().on('start', dragStart).on('drag', dragged).on('end', dragEnd));
+
+  // Create clipPath + image for nodes with portraits, colored circle for others
+  node.each(function(d) {
+    const el = d3.select(this);
+    const r = nodeRadius(d);
+    if (d.image) {
+      const clipId = 'clip-' + d.id.replace(/[^a-zA-Z0-9]/g, '_');
+      defs.append('clipPath').attr('id', clipId)
+        .append('circle').attr('r', r);
+      el.append('image')
+        .attr('xlink:href', d.image)
+        .attr('x', -r).attr('y', -r)
+        .attr('width', r * 2).attr('height', r * 2)
+        .attr('clip-path', `url(#${clipId})`)
+        .attr('preserveAspectRatio', 'xMidYMid slice')
+        .style('cursor', 'pointer');
+      // Border circle
+      el.append('circle')
+        .attr('r', r)
+        .attr('fill', 'none')
+        .attr('stroke', depthColors[d.depth] || '#888')
+        .attr('stroke-width', 2)
+        .style('cursor', 'pointer');
+    } else {
+      el.append('circle')
+        .attr('r', r)
+        .attr('fill', depthColors[d.depth] || '#888')
+        .attr('stroke', '#0a0a0f').attr('stroke-width', 1.5)
+        .style('cursor', 'pointer');
+    }
+  });
+
+  // Labels — hide by default on large graphs, show on hover
+  const labels = node.append('text')
+    .text(d => d.id.split(' ').slice(-1)[0])
+    .attr('dy', d => nodeRadius(d) + 12)
+    .attr('text-anchor', 'middle')
+    .attr('fill', '#888').attr('font-size', '10px')
+    .style('display', largeGraph ? 'none' : null);
+
+  // Depth > 2 reduced opacity
+  node.select('circle').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+  node.selectAll('image').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+
+  node.on('mouseover', (e, d) => {
+    // Show label on hover in large graph mode
+    if (largeGraph) {
+      d3.select(e.currentTarget).select('text').style('display', null);
+    }
+    // Scale up image nodes
+    if (d.image) {
+      d3.select(e.currentTarget).transition().duration(150).attr('transform', `translate(${d.x},${d.y}) scale(1.15)`);
+    }
+    link.attr('stroke', l => (l.source.id === d.id || l.target.id === d.id) ? depthColors[d.depth] : '#2a2a3a')
+        .attr('stroke-width', l => (l.source.id === d.id || l.target.id === d.id) ? 2 : 1);
+    node.select('circle').attr('opacity', n =>
+      n.id === d.id || links.some(l => (l.source.id === d.id && l.target.id === n.id) || (l.target.id === d.id && l.source.id === n.id)) ? 1 : 0.2);
+    node.selectAll('image').attr('opacity', n =>
+      n.id === d.id || links.some(l => (l.source.id === d.id && l.target.id === n.id) || (l.target.id === d.id && l.source.id === n.id)) ? 1 : 0.2);
+  }).on('mouseout', (e, d) => {
+    if (largeGraph) {
+      d3.select(e.currentTarget).select('text').style('display', 'none');
+    }
+    if (d.image) {
+      d3.select(e.currentTarget).attr('transform', `translate(${d.x},${d.y})`);
+    }
+    if (!pathActive) {
+      link.attr('stroke', '#2a2a3a').attr('stroke-width', 1);
+      node.select('circle').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+      node.selectAll('image').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+    }
+  }).on('click', (e, d) => {
+    if (pathMode) { handlePathClick(d); return; }
+    showDetail(d, data);
+  });
+
+  sim.on('tick', () => {
+    link.attr('x1', d => d.source.x).attr('y1', d => d.source.y)
+        .attr('x2', d => d.target.x).attr('y2', d => d.target.y);
+    node.attr('transform', d => `translate(${d.x},${d.y})`);
+    pathLayer.selectAll('line').each(function() {
+      const el = d3.select(this);
+      const s = nodes.find(n => n.id === el.attr('data-source'));
+      const t = nodes.find(n => n.id === el.attr('data-target'));
+      if (s && t) { el.attr('x1', s.x).attr('y1', s.y).attr('x2', t.x).attr('y2', t.y); }
+    });
+  });
+
+  // Search
+  d3.select('#search').on('input', function() {
+    const q = this.value.toLowerCase();
+    node.select('circle').attr('opacity', d => !q || d.id.toLowerCase().includes(q) ? 1 : 0.15);
+    node.selectAll('image').attr('opacity', d => !q || d.id.toLowerCase().includes(q) ? 1 : 0.15);
+    labels.attr('opacity', d => !q || d.id.toLowerCase().includes(q) ? 1 : 0.15);
+    link.attr('opacity', !q ? 1 : 0.1);
+  });
+
+  // Surprise me
+  d3.select('#surprise-btn').on('click', () => {
+    clearPath();
+    const deep = nodes.filter(n => n.depth >= 2);
+    if (!deep.length) return;
+    const pick = deep[Math.floor(Math.random() * deep.length)];
+    const path = findPath(data.root, pick.id);
+    if (path) highlightPath(path);
+    zoomTo(pick);
+    showDetail(pick, data);
+  });
+
+  // Path finder — search bar mode
+  const allNames = nodes.map(n => n.id).sort();
+  function setupAutocomplete(inputId) {
+    const input = document.getElementById(inputId);
+    input.addEventListener('input', function() {
+      const q = this.value.toLowerCase();
+      const match = q ? allNames.find(n => n.toLowerCase().startsWith(q)) : null;
+      if (match && q.length >= 2) {
+        this.setAttribute('data-match', match);
+      }
+    });
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Tab') {
+        const match = this.getAttribute('data-match');
+        if (match) { e.preventDefault(); this.value = match; }
+      }
+    });
+  }
+  setupAutocomplete('path-from');
+  setupAutocomplete('path-to');
+
+  d3.select('#path-go-btn').on('click', () => {
+    const fromInput = document.getElementById('path-from').value.trim();
+    const toInput = document.getElementById('path-to').value.trim();
+    if (!fromInput || !toInput) return;
+    const from = allNames.find(n => n.toLowerCase() === fromInput.toLowerCase());
+    const to = allNames.find(n => n.toLowerCase() === toInput.toLowerCase());
+    if (!from || !to) { pathInfo.style.display = 'block'; pathInfo.textContent = `Node not found: ${!from ? fromInput : toInput}`; return; }
+    const path = findPath(from, to);
+    if (path) {
+      highlightPath(path);
+      pathInfo.style.display = 'block';
+      pathInfo.innerHTML = `<strong>How is ${from} connected to ${to}?</strong><br>${path.join(' → ')} <span style="color:#666">(${path.length - 1} steps)</span>`;
+    } else {
+      pathInfo.style.display = 'block';
+      pathInfo.textContent = `No path between ${from} and ${to}`;
+    }
+  });
+
+  // Enter key triggers path search
+  ['path-from', 'path-to'].forEach(id => {
+    document.getElementById(id).addEventListener('keydown', e => {
+      if (e.key === 'Enter') document.getElementById('path-go-btn').click();
+    });
+  });
+
+  // Path finder — click mode
+  let pathMode = false, pathActive = false, pathStart = null;
+  const pathInfo = document.getElementById('path-info');
+  d3.select('#path-btn').on('click', () => {
+    pathMode = !pathMode;
+    d3.select('#path-btn').classed('active', pathMode);
+    pathStart = null;
+    clearPath();
+    pathInfo.style.display = pathMode ? 'block' : 'none';
+    pathInfo.textContent = pathMode ? 'Click the first node...' : '';
+  });
+
+  function handlePathClick(d) {
+    if (!pathStart) {
+      pathStart = d.id;
+      pathInfo.textContent = `From: ${d.id} — now click the second node`;
+    } else {
+      const path = findPath(pathStart, d.id) || findPath(d.id, pathStart);
+      if (path) {
+        highlightPath(path);
+        pathInfo.innerHTML = `Path: ${path.join(' → ')} <span style="color:#666">(${path.length - 1} steps)</span>`;
+      } else {
+        pathInfo.textContent = `No path between ${pathStart} and ${d.id}`;
+      }
+      pathStart = null;
+    }
+  }
+
+  // BFS shortest path (undirected)
+  function findPath(from, to) {
+    const adj = {};
+    data.edges.forEach(e => {
+      (adj[e.from] = adj[e.from] || []).push(e.to);
+      (adj[e.to] = adj[e.to] || []).push(e.from);
+    });
+    const queue = [[from]], visited = new Set([from]);
+    while (queue.length) {
+      const path = queue.shift();
+      const last = path[path.length - 1];
+      if (last === to) return path;
+      for (const next of (adj[last] || [])) {
+        if (!visited.has(next)) { visited.add(next); queue.push([...path, next]); }
+      }
+    }
+    return null;
+  }
+
+  function highlightPath(path) {
+    pathActive = true;
+    pathLayer.selectAll('*').remove();
+    node.select('circle').attr('opacity', 0.15);
+    node.selectAll('image').attr('opacity', 0.15);
+    labels.attr('opacity', 0.15);
+    link.attr('opacity', 0.05);
+    const pathSet = new Set(path);
+    node.select('circle').attr('opacity', d => pathSet.has(d.id) ? 1 : 0.15);
+    node.selectAll('image').attr('opacity', d => pathSet.has(d.id) ? 1 : 0.15);
+    labels.attr('opacity', d => pathSet.has(d.id) ? 1 : 0.15);
+    // Show labels for path nodes even in large graph
+    if (largeGraph) {
+      node.select('text').style('display', d => pathSet.has(d.id) ? null : 'none');
+    }
+    for (let i = 0; i < path.length - 1; i++) {
+      const s = nodes.find(n => n.id === path[i]);
+      const t = nodes.find(n => n.id === path[i + 1]);
+      if (s && t) {
+        pathLayer.append('line')
+          .attr('x1', s.x).attr('y1', s.y).attr('x2', t.x).attr('y2', t.y)
+          .attr('stroke', '#f0c040').attr('stroke-width', 3).attr('stroke-linecap', 'round')
+          .attr('data-source', path[i]).attr('data-target', path[i + 1]);
+      }
+    }
+  }
+
+  function clearPath() {
+    pathActive = false;
+    pathLayer.selectAll('*').remove();
+    node.select('circle').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+    node.selectAll('image').attr('opacity', d => d.depth > 2 ? 0.4 : 1);
+    labels.attr('opacity', 1);
+    if (largeGraph) labels.style('display', 'none');
+    link.attr('opacity', 1).attr('stroke', '#2a2a3a').attr('stroke-width', 1);
+  }
+
+  function zoomTo(d) {
+    const scale = 2;
+    svg.transition().duration(750).call(
+      zoom.transform,
+      d3.zoomIdentity.translate(width / 2 - d.x * scale, height / 2 - d.y * scale).scale(scale)
+    );
+  }
+
+  function nodeRadius(d) { return d.depth === 0 ? 16 : 5 + Math.min(d.connections * 2, 14); }
+  function dragStart(e, d) { if (!e.active) sim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; }
+  function dragged(e, d) { d.fx = e.x; d.fy = e.y; }
+  function dragEnd(e, d) { if (!e.active) sim.alphaTarget(0); d.fx = null; d.fy = null; }
+});
+
+function showDetail(d, data) {
+  const incoming = data.edges.filter(e => e.to === d.id);
+  const outgoing = data.edges.filter(e => e.from === d.id);
+  const imgNode = data.nodes.find(n => n.id === d.id);
+  const imgUrl = imgNode && imgNode.image;
+  let html = '';
+  if (imgUrl) {
+    html += `<img class="portrait" src="${imgUrl}" alt="${d.id}" onerror="this.style.display='none'">`;
+  }
+  html += `<div class="name">${d.id}</div><div class="depth">Depth ${d.depth}${d.expanded ? ' · Expanded' : ''} · ${d.connections} connections</div>`;
+  if (incoming.length) {
+    html += `<h2 style="margin-top:16px">Influenced by</h2>`;
+    incoming.forEach(e => { html += `<div class="influence-item"><div class="from">${e.from}</div><div class="reason">${e.reason}</div></div>`; });
+  }
+  if (outgoing.length) {
+    html += `<h2 style="margin-top:16px">Influenced</h2>`;
+    outgoing.forEach(e => { html += `<div class="influence-item"><div class="from">${e.to}</div><div class="reason">${e.reason}</div></div>`; });
+  }
+  document.getElementById('detail').innerHTML = html;
+}
+</script>
+</body>
+</html>
